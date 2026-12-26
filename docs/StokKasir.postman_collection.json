@@ -1,0 +1,303 @@
+{
+  "info": {
+    "name": "StokKasir API",
+    "description": "Contract tests for the StokKasir API. Run in order (Collection Runner or `npx newman run docs/StokKasir.postman_collection.json`). Needs the API running with the demo accounts (SEED_DEMO=true). Each run creates its own product, so it can be repeated.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8081/api" },
+    { "key": "ownerToken", "value": "" },
+    { "key": "cashierToken", "value": "" },
+    { "key": "sku", "value": "" },
+    { "key": "productId", "value": "" },
+    { "key": "saleId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": { "method": "GET", "url": "{{baseUrl}}/health" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('200 and database up', () => {",
+        "  pm.response.to.have.status(200);",
+        "  pm.expect(pm.response.json().database).to.eql('up');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Login - wrong password is rejected",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"email\":\"pemilik@stokkasir.test\",\"password\":\"salah-sekali\"}" },
+        "url": "{{baseUrl}}/auth/login"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('401 with a generic message', () => {",
+        "  pm.response.to.have.status(401);",
+        "  pm.expect(pm.response.json().error.message).to.eql('Email atau kata sandi salah');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Login - owner",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"email\":\"pemilik@stokkasir.test\",\"password\":\"demo12345\"}" },
+        "url": "{{baseUrl}}/auth/login"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const body = pm.response.json();",
+        "pm.test('200 with token, role owner, no password hash', () => {",
+        "  pm.response.to.have.status(200);",
+        "  pm.expect(body.token).to.be.a('string');",
+        "  pm.expect(body.user.role).to.eql('owner');",
+        "  pm.expect(body.user).to.not.have.property('password_hash');",
+        "});",
+        "pm.collectionVariables.set('ownerToken', body.token);"
+      ] } }]
+    },
+    {
+      "name": "Login - cashier",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"email\":\"kasir@stokkasir.test\",\"password\":\"demo12345\"}" },
+        "url": "{{baseUrl}}/auth/login"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const body = pm.response.json();",
+        "pm.test('200 with role cashier', () => {",
+        "  pm.response.to.have.status(200);",
+        "  pm.expect(body.user.role).to.eql('cashier');",
+        "});",
+        "pm.collectionVariables.set('cashierToken', body.token);"
+      ] } }]
+    },
+    {
+      "name": "No token - 401",
+      "request": { "method": "GET", "url": "{{baseUrl}}/products" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('401 unauthorized', () => {",
+        "  pm.response.to.have.status(401);",
+        "  pm.expect(pm.response.json().error.code).to.eql('unauthorized');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Cashier cannot read reports - 403",
+      "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{cashierToken}}" }], "url": "{{baseUrl}}/reports/summary" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('403 forbidden', () => {",
+        "  pm.response.to.have.status(403);",
+        "  pm.expect(pm.response.json().error.code).to.eql('forbidden');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Owner creates a product",
+      "event": [
+        { "listen": "prerequest", "script": { "exec": [
+          "pm.collectionVariables.set('sku', 'PM-' + Date.now().toString(36).toUpperCase());"
+        ] } },
+        { "listen": "test", "script": { "exec": [
+          "const p = pm.response.json();",
+          "pm.test('201, stock starts at 0, SKU upper-cased', () => {",
+          "  pm.response.to.have.status(201);",
+          "  pm.expect(p.stock).to.eql(0);",
+          "  pm.expect(p.sku).to.eql(pm.collectionVariables.get('sku'));",
+          "  pm.expect(p.low_stock).to.eql(true);",
+          "});",
+          "pm.collectionVariables.set('productId', p.id);"
+        ] } }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"sku\":\"{{sku}}\",\"name\":\"Postman Kopi Botol\",\"unit\":\"botol\",\"cost_price\":5000,\"sell_price\":7000,\"min_stock\":2}" },
+        "url": "{{baseUrl}}/products"
+      }
+    },
+    {
+      "name": "Duplicate SKU - 422 on the sku field",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"sku\":\"{{sku}}\",\"name\":\"Duplikat\",\"sell_price\":1000}" },
+        "url": "{{baseUrl}}/products"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('422 with a field error', () => {",
+        "  pm.response.to.have.status(422);",
+        "  pm.expect(pm.response.json().error.fields.sku).to.eql('SKU sudah dipakai produk lain');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Stock cannot be written directly - 400",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"sku\":\"X-{{sku}}\",\"name\":\"Curang\",\"sell_price\":1000,\"stock\":999}" },
+        "url": "{{baseUrl}}/products"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('400: unknown field stock', () => pm.response.to.have.status(400));"
+      ] } }]
+    },
+    {
+      "name": "Owner receives 5 units",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"product_id\":{{productId}},\"type\":\"in\",\"qty\":5,\"unit_cost\":5200,\"note\":\"Postman\"}" },
+        "url": "{{baseUrl}}/stock/movements"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const m = pm.response.json();",
+        "pm.test('201, stock after is 5', () => {",
+        "  pm.response.to.have.status(201);",
+        "  pm.expect(m.type).to.eql('in');",
+        "  pm.expect(m.stock_after).to.eql(5);",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Cashier sees the product without its cost price",
+      "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{cashierToken}}" }], "url": "{{baseUrl}}/products/{{productId}}" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const p = pm.response.json();",
+        "pm.test('sell price shown, cost price hidden', () => {",
+        "  pm.response.to.have.status(200);",
+        "  pm.expect(p.sell_price).to.eql(7000);",
+        "  pm.expect(p.cost_price).to.eql(0);",
+        "  pm.expect(p.stock).to.eql(5);",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Cashier sells 2 for cash",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{cashierToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"items\":[{\"product_id\":{{productId}},\"qty\":2}],\"discount\":1000,\"payment_method\":\"cash\",\"cash_paid\":20000}" },
+        "url": "{{baseUrl}}/sales"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const s = pm.response.json();",
+        "pm.test('201 with totals from server prices', () => {",
+        "  pm.response.to.have.status(201);",
+        "  pm.expect(s.subtotal).to.eql(14000);",
+        "  pm.expect(s.total).to.eql(13000);",
+        "  pm.expect(s.change).to.eql(7000);",
+        "});",
+        "pm.test('receipt number TRX-YYYYMMDD-NNNN', () => pm.expect(s.number).to.match(/^TRX-\\d{8}-\\d{4}$/));",
+        "pm.test('cost is not exposed', () => pm.expect(s).to.not.have.property('cost_total'));",
+        "pm.collectionVariables.set('saleId', s.id);"
+      ] } }]
+    },
+    {
+      "name": "Selling more than in stock - 409",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{cashierToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"items\":[{\"product_id\":{{productId}},\"qty\":10}],\"payment_method\":\"qris\"}" },
+        "url": "{{baseUrl}}/sales"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const e = pm.response.json().error;",
+        "pm.test('409 insufficient_stock with what is left', () => {",
+        "  pm.response.to.have.status(409);",
+        "  pm.expect(e.code).to.eql('insufficient_stock');",
+        "  pm.expect(e.items[0].available).to.eql(3);",
+        "  pm.expect(e.items[0].requested).to.eql(10);",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Cash below total - 422",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{cashierToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"items\":[{\"product_id\":{{productId}},\"qty\":1}],\"payment_method\":\"cash\",\"cash_paid\":5000}" },
+        "url": "{{baseUrl}}/sales"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('422 says how much is missing', () => {",
+        "  pm.response.to.have.status(422);",
+        "  pm.expect(pm.response.json().error.fields.cash_paid).to.eql('Uang kurang Rp 2.000');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Cashier cannot void - 403",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{cashierToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"reason\":\"batal\"}" },
+        "url": "{{baseUrl}}/sales/{{saleId}}/void"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('403 forbidden', () => pm.response.to.have.status(403));"
+      ] } }]
+    },
+    {
+      "name": "Void needs a reason - 422",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"reason\":\"\"}" },
+        "url": "{{baseUrl}}/sales/{{saleId}}/void"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "pm.test('422 on reason', () => {",
+        "  pm.response.to.have.status(422);",
+        "  pm.expect(pm.response.json().error.fields).to.have.property('reason');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Owner voids the sale",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }, { "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"reason\":\"Uji Postman\"}" },
+        "url": "{{baseUrl}}/sales/{{saleId}}/void"
+      },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const s = pm.response.json();",
+        "pm.test('200, status void with who and why', () => {",
+        "  pm.response.to.have.status(200);",
+        "  pm.expect(s.status).to.eql('void');",
+        "  pm.expect(s.void_reason).to.eql('Uji Postman');",
+        "  pm.expect(s.voided_by).to.not.eql(null);",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Void returned the stock",
+      "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }], "url": "{{baseUrl}}/stock/movements?product_id={{productId}}" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const list = pm.response.json();",
+        "pm.test('ledger: in +5, sale -2, void +2', () => {",
+        "  pm.response.to.have.status(200);",
+        "  pm.expect(list.items.map(m => m.type + ':' + m.qty)).to.eql(['void:2', 'sale:-2', 'in:5']);",
+        "  pm.expect(list.items[0].stock_after).to.eql(5);",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "Owner summary report",
+      "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{ownerToken}}" }], "url": "{{baseUrl}}/reports/summary" },
+      "event": [{ "listen": "test", "script": { "exec": [
+        "const s = pm.response.json();",
+        "pm.test('200 with a 7-day series and payment split', () => {",
+        "  pm.response.to.have.status(200);",
+        "  pm.expect(s.daily).to.have.lengthOf(7);",
+        "  pm.expect(s.by_payment).to.have.all.keys('cash', 'qris', 'transfer');",
+        "  pm.expect(s.void_count).to.be.at.least(1);",
+        "});"
+      ] } }]
+    }
+  ]
+}
