@@ -62,16 +62,17 @@ func Reset(ctx context.Context, pool *pgxpool.Pool, loc *time.Location, setup Se
 // Start runs setup, or a full reset when today's reset is still due, and then
 // checks every 30 minutes so a server that stays awake past midnight resets too.
 func Start(ctx context.Context, pool *pgxpool.Pool, loc *time.Location, setup Setup, log *slog.Logger) error {
-	due, err := Due(ctx, pool, loc)
-	if err != nil {
-		return err
-	}
-	if due {
-		log.Info("resetting demo data", "date", Today(loc))
-		err = Reset(ctx, pool, loc, setup)
-	} else {
-		err = setup(ctx)
-	}
+	err := withLock(ctx, pool, func() error {
+		due, err := Due(ctx, pool, loc)
+		if err != nil {
+			return err
+		}
+		if due {
+			log.Info("resetting demo data", "date", Today(loc))
+			return Reset(ctx, pool, loc, setup)
+		}
+		return setup(ctx)
+	})
 	if err != nil {
 		return err
 	}
@@ -93,15 +94,37 @@ func Start(ctx context.Context, pool *pgxpool.Pool, loc *time.Location, setup Se
 }
 
 func resetIfDue(ctx context.Context, pool *pgxpool.Pool, loc *time.Location, setup Setup, log *slog.Logger) error {
-	due, err := Due(ctx, pool, loc)
+	return withLock(ctx, pool, func() error {
+		due, err := Due(ctx, pool, loc)
+		if err != nil {
+			return err
+		}
+		if !due {
+			return nil
+		}
+		log.Info("resetting demo data", "date", Today(loc))
+		return Reset(ctx, pool, loc, setup)
+	})
+}
+
+// lockKey identifies the demo reset lock in pg_advisory_lock.
+const lockKey = 727_001
+
+// withLock runs fn while holding a Postgres advisory lock, so several servers
+// starting at once (a serverless host scales out) reset the database one at a
+// time. A server that waits finds the reset already done. The lock sits on its
+// own connection because Reset recycles the pool.
+func withLock(ctx context.Context, pool *pgxpool.Pool, fn func() error) error {
+	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
 	if err != nil {
-		return err
+		return fmt.Errorf("demo lock: %w", err)
 	}
-	if !due {
-		return nil
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
+		return fmt.Errorf("demo lock: %w", err)
 	}
-	log.Info("resetting demo data", "date", Today(loc))
-	return Reset(ctx, pool, loc, setup)
+	// The lock ends with the connection, so a crash cannot leave it behind.
+	return fn()
 }
 
 // Today is the local date as YYYY-MM-DD.

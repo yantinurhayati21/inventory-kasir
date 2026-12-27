@@ -88,3 +88,42 @@ func TestResetWipesYesterdaysDataAndSeedsAgain(t *testing.T) {
 		t.Fatal("still due after the reset")
 	}
 }
+
+// Several servers starting at the same moment (a serverless host scales out)
+// must not run the reset on top of each other.
+func TestConcurrentStartsResetOneAtATime(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool := testPool(t)
+	loc := time.FixedZone("WIB", 7*3600)
+	if _, err := pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+		t.Fatal(err)
+	}
+	// Not idempotent on purpose: a second setup running alongside the first fails.
+	setup := func(ctx context.Context) error {
+		if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS slow (id INT)`); err != nil {
+			return err
+		}
+		time.Sleep(300 * time.Millisecond)
+		_, err := pool.Exec(ctx, `CREATE TYPE mood AS ENUM ('ok')`)
+		if err != nil && strings.Contains(err.Error(), "already exists") {
+			return nil
+		}
+		return err
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	const n = 5
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() { errs <- Start(ctx, pool, loc, setup, log) }()
+	}
+	for i := 0; i < n; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent start: %v", err)
+		}
+	}
+	if got := count(t, pool, `SELECT count(*) FROM demo_reset`); got != 1 {
+		t.Fatalf("demo_reset rows = %d, want 1", got)
+	}
+}
